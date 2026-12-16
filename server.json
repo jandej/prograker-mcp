@@ -1,0 +1,22 @@
+{
+  "$schema": "https://static.modelcontextprotocol.io/schemas/2025-12-11/server.schema.json",
+  "name": "tech.prograker/vps",
+  "title": "Prograker VPS",
+  "description": "Order and manage South African VPSs, run commands, take snapshots. Payment stays with a human.",
+  "websiteUrl": "https://prograker.tech/ai-agents.html",
+  "version": "1.0.0",
+  "remotes": [
+    {
+      "type": "streamable-http",
+      "url": "https://mcp.prograker.tech/mcp",
+      "headers": [
+        {
+          "name": "Authorization",
+          "description": "Bearer <API token> created at https://my.prograker.tech/tokens",
+          "isRequired": true,
+          "isSecret": true
+        }
+      ]
+    }
+  ]
+}
