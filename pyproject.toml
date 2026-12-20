@@ -3,6 +3,9 @@ name = "prograker-mcp"
 version = "1.0.0"
 description = "MCP server for managing Prograker VPSs from AI assistants"
 requires-python = ">=3.10"
+license = "MIT"
+license-files = ["LICENSE"]
+readme = "README.md"
 dependencies = ["mcp>=1.2,<2", "httpx>=0.27"]
 
 [project.scripts]
@@ -12,5 +15,5 @@ prograker-mcp = "prograker_mcp:mcp.run"
 py-modules = ["prograker_mcp"]
 
 [build-system]
-requires = ["setuptools>=61"]
+requires = ["setuptools>=77"]
 build-backend = "setuptools.build_meta"
