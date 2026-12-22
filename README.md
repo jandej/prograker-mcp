@@ -1,5 +1,7 @@
 # Prograker VPS MCP server
 
+[![Prograker VPS MCP connector – tool definition quality and endpoint health on Glama](https://glama.ai/mcp/connectors/tech.prograker/vps/badges/score.svg)](https://glama.ai/mcp/connectors/tech.prograker/vps)
+
 An [MCP](https://modelcontextprotocol.io) server that lets an AI assistant order and manage Linux VPSs at [prograker.tech](https://prograker.tech), a South African VPS host with prices in rand (ZAR).
 
 Your assistant can create servers, start and stop them, run commands, take snapshots and check invoices. **A human stays in control:** you create the access token, you accept the terms, and you pay the invoice. The assistant cannot pay for you.
