@@ -7,10 +7,13 @@ Environment:
 import contextvars
 import os
 import sys
+from typing import Annotated
 
 import httpx
 from mcp.server.fastmcp import FastMCP
 from mcp.server.transport_security import TransportSecuritySettings
+from mcp.types import ToolAnnotations
+from pydantic import Field
 
 BASE = os.environ.get("PROGRAKER_API_URL", "https://my.prograker.tech/api/v1").rstrip("/")
 TOKEN = os.environ.get("PROGRAKER_API_TOKEN", "")
@@ -30,9 +33,20 @@ mcp = FastMCP(
     instructions=(
         "Manage Linux VPSs at prograker.tech. Prices are in ZAR. Ordering returns a payment link: tell the user to open it, "
         "you cannot pay for them. After payment, poll get_order until status is 'active', then list_vps for the SSH command. "
-        "Destructive tools (delete_vps) need explicit user approval."
+        "Destructive tools (delete_vps, restore_snapshot) need explicit user approval."
     ),
 )
+
+# Behaviour hints for clients: reads never change anything, writes change state, destructive ones lose data
+READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+PUBLIC_READ = ToolAnnotations(readOnlyHint=True, destructiveHint=False, idempotentHint=True, openWorldHint=True)
+WRITE = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=False, openWorldHint=False)
+WRITE_IDEMPOTENT = ToolAnnotations(readOnlyHint=False, destructiveHint=False, idempotentHint=True, openWorldHint=False)
+DESTROY = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=False)
+SHELL = ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=False, openWorldHint=True)
+
+VpsId = Annotated[int, Field(description="Numeric VPS id, as returned by list_vps or get_order.")]
+SnapshotName = Annotated[str, Field(description="Snapshot name: lowercase letters, digits and dashes, starting with a letter.")]
 
 
 def call(method: str, path: str, **kw):
@@ -49,178 +63,311 @@ def call(method: str, path: str, **kw):
     return r.json() if r.content else {"ok": True}
 
 
-@mcp.tool()
+# ---------- discovery (no token needed) ----------
+
+@mcp.tool(annotations=PUBLIC_READ)
 def list_plans() -> dict:
-    """List VPS plans, prices (ZAR/month), availability and the free trial terms."""
+    """List the VPS plans you can order: id, vCPU, RAM, disk, monthly price in ZAR, whether the plan is in stock, and the free-trial terms.
+
+    Call this first when the user wants to buy, and use the returned plan id as `plan` in order_vps. Needs no token and changes nothing.
+    """
     return httpx.get(BASE + "/plans", timeout=30).json()
 
 
-@mcp.tool()
-def get_account() -> dict:
-    """Show the account: VPS limit and usage, SSH key count, whether the free trial is still available."""
-    return call("GET", "/account")
-
-
-@mcp.tool()
-def list_ssh_keys() -> list:
-    """List SSH public keys saved on the account."""
-    return call("GET", "/ssh-keys")
-
-
-@mcp.tool()
-def add_ssh_key(public_key: str, label: str = "key") -> dict:
-    """Save an SSH public key (a line starting with ssh-ed25519 or ssh-rsa). A key is required before ordering."""
-    return call("POST", "/ssh-keys", json={"public_key": public_key, "label": label})
-
-
-@mcp.tool()
-def delete_ssh_key(key_id: int) -> dict:
-    """Remove an SSH key from the account (not from VPSs that already have it)."""
-    return call("DELETE", f"/ssh-keys/{key_id}")
-
-
-@mcp.tool()
-def list_vps() -> list:
-    """List VPSs with state, host name and the ready-to-run ssh_command."""
-    return call("GET", "/vps")
-
-
-@mcp.tool()
-def get_vps(vps_id: int) -> dict:
-    """Get one VPS with live CPU, memory and uptime."""
-    return call("GET", f"/vps/{vps_id}")
-
-
-@mcp.tool()
-def power_vps(vps_id: int, action: str) -> dict:
-    """Power control. action is one of: start, shutdown (graceful), stop (hard off), reboot."""
-    return call("POST", f"/vps/{vps_id}/power", json={"action": action})
-
-
-@mcp.tool()
-def apply_ssh_keys(vps_id: int) -> dict:
-    """Push all saved SSH keys to a VPS. This reboots the VPS."""
-    return call("POST", f"/vps/{vps_id}/apply-keys")
-
-
-@mcp.tool()
-def order_vps(plan: str, accept_terms: bool, trial: bool = False, template: str = "blank") -> dict:
-    """Order a VPS. accept_terms must be true and only set after the user agrees to https://prograker.tech/terms.html.
-    trial=true uses the free 7-day Mini trial (no payment now). Otherwise the result contains a payment_url
-    the user must open to pay; this tool cannot pay. template is a one-click app from list_templates
-    (blank, static-site, python-api, node-app, docker), installed automatically on first boot."""
-    return call("POST", "/orders", json={"plan": plan, "trial": trial, "accept_terms": accept_terms, "template": template})
-
-
-@mcp.tool()
+@mcp.tool(annotations=PUBLIC_READ)
 def list_templates() -> list:
-    """List the one-click app templates that can be installed on a new VPS."""
+    """List the one-click app templates that can be installed automatically on first boot of a new VPS.
+
+    Returns each template's id and description (for example blank, static-site, python-api, node-app, docker). Pass the id as `template`
+    to order_vps. Needs no token and changes nothing.
+    """
     return httpx.get(BASE + "/templates", timeout=30).json()
 
 
-@mcp.tool()
-def run_command(vps_id: int, command: str, as_root: bool = False, timeout: int = 60) -> dict:
-    """Run a bash command on a VPS and return stdout, stderr and exit code. Needs an API token with the 'exec' scope.
-    Runs as user 'debian' (login shell) unless as_root=true. If it takes longer than timeout seconds (max 120)
-    the result has status 'running' and a pid: call get_command_result. Everything is audit-logged and visible to
-    the account owner. Do not run destructive commands without user approval."""
-    return call("POST", f"/vps/{vps_id}/exec", json={"command": command, "user": "root" if as_root else "debian", "timeout": timeout})
-
-
-@mcp.tool()
-def get_command_result(vps_id: int, pid: int, wait: int = 30) -> dict:
-    """Poll a command that run_command reported as still running."""
-    return call("GET", f"/vps/{vps_id}/exec/{pid}", params={"wait": wait})
-
-
-@mcp.tool()
-def read_file(vps_id: int, path: str) -> dict:
-    """Read a text file (absolute path) from a VPS. Needs an 'exec' token."""
-    return call("GET", f"/vps/{vps_id}/file", params={"path": path})
-
-
-@mcp.tool()
-def write_file(vps_id: int, path: str, content: str) -> dict:
-    """Write (replace) a text file, max 60 KB, as root on a VPS. Needs an 'exec' token. Use run_command to chown/chmod afterwards."""
-    return call("PUT", f"/vps/{vps_id}/file", json={"path": path, "content": content})
-
-
-@mcp.tool()
-def list_snapshots(vps_id: int) -> dict:
-    """List disk snapshots of a VPS (2 are included). Snapshots are not backups: they are deleted with the VPS."""
-    return call("GET", f"/vps/{vps_id}/snapshots")
-
-
-@mcp.tool()
-def create_snapshot(vps_id: int, name: str) -> dict:
-    """Snapshot the whole disk of a VPS (name: lowercase letters, digits, dashes, starts with a letter). Good before risky changes."""
-    return call("POST", f"/vps/{vps_id}/snapshots", json={"name": name})
-
-
-@mcp.tool()
-def restore_snapshot(vps_id: int, name: str) -> dict:
-    """Roll a VPS back to a snapshot. DESTROYS everything changed since. Only with explicit user approval."""
-    return call("POST", f"/vps/{vps_id}/snapshots/{name}/restore")
-
-
-@mcp.tool()
-def delete_snapshot(vps_id: int, name: str) -> dict:
-    """Delete a snapshot."""
-    return call("DELETE", f"/vps/{vps_id}/snapshots/{name}")
-
-
-@mcp.tool()
-def list_webhooks() -> dict:
-    """List webhooks (URLs that receive signed events such as vps.ready) and the available event names."""
-    return call("GET", "/webhooks")
-
-
-@mcp.tool()
-def create_webhook(url: str) -> dict:
-    """Register a public https URL to receive POSTed JSON events. The signing secret in the result is shown once."""
-    return call("POST", "/webhooks", json={"url": url})
-
-
-@mcp.tool()
-def delete_webhook(hook_id: int) -> dict:
-    """Remove a webhook."""
-    return call("DELETE", f"/webhooks/{hook_id}")
-
-
-@mcp.tool()
+@mcp.tool(annotations=PUBLIC_READ)
 def get_service_status() -> dict:
-    """Public status and uptime of Prograker's services (no token needed)."""
+    """Show the public health and uptime of Prograker's own services (portal, API, VPS network).
+
+    Use it to tell whether a problem is on Prograker's side before debugging a VPS. Needs no token and changes nothing.
+    """
     return httpx.get(BASE + "/status", timeout=30).json()
 
 
-@mcp.tool()
-def get_setup_log(vps_id: int) -> dict:
-    """Read the first-boot template install log (/var/log/prograker-setup.log). Needs an 'exec' token."""
-    return call("GET", f"/vps/{vps_id}/file", params={"path": "/var/log/prograker-setup.log"})
+# ---------- account and SSH keys ----------
+
+@mcp.tool(annotations=READ)
+def get_account() -> dict:
+    """Show the account behind the API token: VPS limit and how many are used, number of saved SSH keys, token scope, and whether the free trial is still available.
+
+    Check this before ordering to avoid hitting the VPS limit or a missing SSH key. Read-only.
+    """
+    return call("GET", "/account")
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
+def list_ssh_keys() -> list:
+    """List the SSH public keys saved on the account (id, label, key). Use the id with delete_ssh_key. Read-only."""
+    return call("GET", "/ssh-keys")
+
+
+@mcp.tool(annotations=WRITE)
+def add_ssh_key(
+    public_key: Annotated[str, Field(description="One public key line, for example 'ssh-ed25519 AAAA... user@host'. Never send a private key.")],
+    label: Annotated[str, Field(description="Short name to recognise the key later.")] = "key",
+) -> dict:
+    """Save an SSH public key on the account. At least one key is required before order_vps, because it is how you log in to the VPS.
+
+    Accepts ssh-ed25519, ssh-rsa, ecdsa-sha2-* and sk-ssh-ed25519 keys. Fails with 422 if the key is not valid, and with 409 if the same key is
+    already saved or the account has reached its key limit. The key goes onto new VPSs automatically; for an existing VPS call apply_ssh_keys.
+    """
+    return call("POST", "/ssh-keys", json={"public_key": public_key, "label": label})
+
+
+@mcp.tool(annotations=DESTROY)
+def delete_ssh_key(key_id: Annotated[int, Field(description="Key id from list_ssh_keys.")]) -> dict:
+    """Remove an SSH public key from the account.
+
+    This only stops the key being installed on future VPSs or by apply_ssh_keys. It does NOT remove the key from VPSs that already have it,
+    so existing logins keep working. Cannot be undone, but the key can be added again with add_ssh_key.
+    """
+    return call("DELETE", f"/ssh-keys/{key_id}")
+
+
+@mcp.tool(annotations=WRITE_IDEMPOTENT)
+def apply_ssh_keys(vps_id: VpsId) -> dict:
+    """Install every SSH key saved on the account onto an existing VPS.
+
+    Use this after add_ssh_key when a VPS was created before the key existed. WARNING: this REBOOTS the VPS, so running processes are interrupted;
+    ask the user first if the server is in use. Fails with 409 if the account has no keys, and with 402 if the VPS is switched off for non-payment.
+    """
+    return call("POST", f"/vps/{vps_id}/apply-keys")
+
+
+# ---------- ordering and billing ----------
+
+@mcp.tool(annotations=WRITE)
+def order_vps(
+    plan: Annotated[str, Field(description="Plan id from list_plans, for example 'mini', 'starter' or 'standard'.")],
+    accept_terms: Annotated[bool, Field(description="Must be true. Set it only after the user has agreed to https://prograker.tech/terms.html; never assume it.")],
+    trial: Annotated[bool, Field(description="true to use the free 7-day Mini trial (no payment now). Only one trial per account.")] = False,
+    template: Annotated[str, Field(description="One-click app id from list_templates; installed on first boot. 'blank' installs nothing.")] = "blank",
+) -> dict:
+    """Order a new VPS. Creates an order and, for a paid plan, an unpaid invoice. This tool cannot pay: the result contains a payment_url that the user must open themselves.
+
+    With trial=true the VPS is created straight away with no payment. Otherwise tell the user to open payment_url, then poll get_order until
+    the status is 'active' and use list_vps for the ssh_command. Needs an SSH key (add_ssh_key), a verified account email and a 'full' or 'exec' token.
+    Common failures: 409 (no SSH key, VPS limit reached, too many unpaid orders, trial already used), 503 (plan sold out or paid ordering closed),
+    403 (the token's 30-day spend cap would be exceeded). Limited to 10 orders per hour.
+    """
+    return call("POST", "/orders", json={"plan": plan, "trial": trial, "accept_terms": accept_terms, "template": template})
+
+
+@mcp.tool(annotations=READ)
 def list_orders() -> list:
-    """List orders and their status (pending, provisioning, active, suspended, failed...)."""
+    """List all orders on the account with their status (pending, provisioning, active, suspended, failed, cancelled) and the vps_id once one exists.
+
+    Use it to find an order id for get_order. Read-only.
+    """
     return call("GET", "/orders")
 
 
-@mcp.tool()
-def get_order(order_id: int) -> dict:
-    """Order status. While unpaid it includes a fresh payment link; once active it has the vps_id."""
+@mcp.tool(annotations=READ)
+def get_order(order_id: Annotated[int, Field(description="Order id returned by order_vps or list_orders.")]) -> dict:
+    """Get one order's status. While it is unpaid the result includes a fresh payment link to give the user; once it is active it includes the vps_id.
+
+    Poll this every 10-30 seconds after the user pays until the status is 'active' (or 'failed', in which case tell the user to contact support). Read-only.
+    """
     return call("GET", f"/orders/{order_id}")
 
 
-@mcp.tool()
+@mcp.tool(annotations=READ)
 def list_invoices() -> list:
-    """List invoices and whether they are paid."""
+    """List invoices with number, description, amount in ZAR, due date and whether each is paid, unpaid or void.
+
+    Use it to check that a payment was received or to find an unpaid renewal. It cannot pay an invoice. Read-only.
+    """
     return call("GET", "/invoices")
 
 
-@mcp.tool()
-def delete_vps(vps_id: int, confirm_name: str) -> dict:
-    """PERMANENTLY delete a VPS and its data, no refund. confirm_name must equal the VPS name. Only after explicit user approval."""
+# ---------- VPS lifecycle ----------
+
+@mcp.tool(annotations=READ)
+def list_vps() -> list:
+    """List all VPSs on the account with id, name, plan, power state, public host name and a ready-to-run ssh_command.
+
+    This is the way to find a vps_id and the command for the user to log in. Read-only.
+    """
+    return call("GET", "/vps")
+
+
+@mcp.tool(annotations=READ)
+def get_vps(vps_id: VpsId) -> dict:
+    """Get one VPS in detail, including live CPU, memory use and uptime. Use it to check that a server is running or busy. Read-only.
+
+    Returns 404 if the id does not belong to this account.
+    """
+    return call("GET", f"/vps/{vps_id}")
+
+
+@mcp.tool(annotations=WRITE)
+def power_vps(
+    vps_id: VpsId,
+    action: Annotated[str, Field(description="One of: 'start' (power on), 'shutdown' (graceful OS shutdown), 'stop' (hard power-off, like pulling the plug), 'reboot'.")],
+) -> dict:
+    """Start, shut down, hard-stop or reboot a VPS.
+
+    Prefer 'shutdown' over 'stop': 'stop' can lose unsaved data. 'reboot' and 'stop' interrupt running processes, so ask first if the server is in use.
+    Fails with 402 when the VPS is switched off because the subscription is unpaid (pay the open invoice, then it restarts), and 502 if the hypervisor rejects the action.
+    """
+    return call("POST", f"/vps/{vps_id}/power", json={"action": action})
+
+
+@mcp.tool(annotations=DESTROY)
+def delete_vps(
+    vps_id: VpsId,
+    confirm_name: Annotated[str, Field(description="The exact VPS name (from list_vps). The call is rejected if it differs.")],
+) -> dict:
+    """PERMANENTLY delete a VPS, its disk and its snapshots. There is no undo and no refund.
+
+    Only call this after the user has explicitly asked to delete this specific server; if unsure, use power_vps with 'shutdown' instead.
+    Returns 400 if confirm_name does not match the VPS name.
+    """
     return call("DELETE", f"/vps/{vps_id}", params={"confirm": confirm_name})
+
+
+# ---------- running commands and files ----------
+
+@mcp.tool(annotations=SHELL)
+def run_command(
+    vps_id: VpsId,
+    command: Annotated[str, Field(description="Bash command line to run. It runs in a login shell, so quote and escape it as you would in a terminal.")],
+    as_root: Annotated[bool, Field(description="true to run as root via sudo; false runs as the unprivileged 'debian' user.")] = False,
+    timeout: Annotated[int, Field(description="Seconds to wait for the command to finish, 1-120.", ge=1, le=120)] = 60,
+) -> dict:
+    """Run a bash command on a VPS and return its stdout, stderr and exit code. Requires a token with the 'exec' scope.
+
+    If the command is still running after `timeout` seconds, the result has status 'running' and a pid: call get_command_result to collect it.
+    The VPS must be running (409 otherwise). Every command is audit-logged and visible to the account owner. Commands can change or destroy data on the server,
+    so do not run destructive ones (rm -rf, mkfs, dropping databases) without user approval, and consider create_snapshot first.
+    """
+    return call("POST", f"/vps/{vps_id}/exec", json={"command": command, "user": "root" if as_root else "debian", "timeout": timeout})
+
+
+@mcp.tool(annotations=READ)
+def get_command_result(
+    vps_id: VpsId,
+    pid: Annotated[int, Field(description="The pid returned by run_command when it reported status 'running'.")],
+    wait: Annotated[int, Field(description="Seconds to wait for completion before returning the current state.")] = 30,
+) -> dict:
+    """Collect the output of a command that run_command reported as still running.
+
+    Returns the final stdout, stderr and exit code once the command finishes, or status 'running' again if it is still going: call it again.
+    Requires a token with the 'exec' scope. Does not change anything on the server.
+    """
+    return call("GET", f"/vps/{vps_id}/exec/{pid}", params={"wait": wait})
+
+
+@mcp.tool(annotations=READ)
+def read_file(
+    vps_id: VpsId,
+    path: Annotated[str, Field(description="Absolute path of a text file on the VPS, for example /etc/nginx/nginx.conf.")],
+) -> dict:
+    """Read a text file from a VPS and return its content. Requires a token with the 'exec' scope.
+
+    The path must be absolute (422 otherwise) and files over 60 KB are refused (413); for larger files use run_command with head, tail or grep. Read-only.
+    """
+    return call("GET", f"/vps/{vps_id}/file", params={"path": path})
+
+
+@mcp.tool(annotations=ToolAnnotations(readOnlyHint=False, destructiveHint=True, idempotentHint=True, openWorldHint=False))
+def write_file(
+    vps_id: VpsId,
+    path: Annotated[str, Field(description="Absolute path of the file to create or replace, for example /etc/myapp/config.yml.")],
+    content: Annotated[str, Field(description="Full new text content, at most 60 KB. It replaces the whole file; it is not appended.")],
+) -> dict:
+    """Create or REPLACE a text file on a VPS, written as root. Requires a token with the 'exec' scope.
+
+    Any existing file at that path is overwritten without a backup, so read_file or create_snapshot first when it matters. The file is owned by root:
+    use run_command afterwards to chown or chmod it. The path must be absolute (422) and the content at most 60 KB (413).
+    """
+    return call("PUT", f"/vps/{vps_id}/file", json={"path": path, "content": content})
+
+
+@mcp.tool(annotations=READ)
+def get_setup_log(vps_id: VpsId) -> dict:
+    """Read the first-boot install log of the one-click template (/var/log/prograker-setup.log).
+
+    Use it right after a new VPS becomes active to see whether the chosen template finished installing or failed. Requires a token with the 'exec' scope.
+    Fails with a platform error if the VPS is still booting. Read-only.
+    """
+    return call("GET", f"/vps/{vps_id}/file", params={"path": "/var/log/prograker-setup.log"})
+
+
+# ---------- snapshots ----------
+
+@mcp.tool(annotations=READ)
+def list_snapshots(vps_id: VpsId) -> dict:
+    """List the disk snapshots of a VPS with their names and creation times. Two snapshots per VPS are included free.
+
+    Snapshots are not backups: they live on the same server and are deleted together with the VPS. Read-only.
+    """
+    return call("GET", f"/vps/{vps_id}/snapshots")
+
+
+@mcp.tool(annotations=WRITE)
+def create_snapshot(vps_id: VpsId, name: SnapshotName) -> dict:
+    """Take a snapshot of the whole disk of a VPS so it can be rolled back with restore_snapshot. Good practice before risky changes or upgrades.
+
+    The VPS stays running. Fails with 409 if the VPS already has the maximum of 2 snapshots (delete one with delete_snapshot first) or a snapshot with that name exists,
+    and with 422 if the name is invalid.
+    """
+    return call("POST", f"/vps/{vps_id}/snapshots", json={"name": name})
+
+
+@mcp.tool(annotations=DESTROY)
+def restore_snapshot(vps_id: VpsId, name: SnapshotName) -> dict:
+    """Roll a VPS back to a snapshot. DESTROYS every change made to the disk since the snapshot was taken, including files, databases and installed software.
+
+    Only call this with explicit user approval for this specific server. Use list_snapshots to find the exact name. Returns 404 if the snapshot does not exist.
+    """
+    return call("POST", f"/vps/{vps_id}/snapshots/{name}/restore")
+
+
+@mcp.tool(annotations=DESTROY)
+def delete_snapshot(vps_id: VpsId, name: SnapshotName) -> dict:
+    """Permanently delete one snapshot of a VPS, which frees one of its 2 snapshot slots. The VPS itself and its other snapshots are not touched.
+
+    The snapshot cannot be recovered afterwards, so confirm with the user if it is the only restore point. Use list_snapshots for the exact name;
+    returns 404 if it does not exist.
+    """
+    return call("DELETE", f"/vps/{vps_id}/snapshots/{name}")
+
+
+# ---------- webhooks ----------
+
+@mcp.tool(annotations=READ)
+def list_webhooks() -> dict:
+    """List the registered webhooks (id and URL) and the names of the events that can be delivered, such as vps.ready.
+
+    Use it to find a hook_id for delete_webhook. Read-only.
+    """
+    return call("GET", "/webhooks")
+
+
+@mcp.tool(annotations=WRITE)
+def create_webhook(url: Annotated[str, Field(description="Public https:// URL that will receive POSTed JSON events. Private or non-https addresses are rejected.")]) -> dict:
+    """Register a URL that receives signed JSON event notifications (for example when a VPS becomes ready), so you do not have to poll.
+
+    The result contains a signing secret that is shown ONLY ONCE: store it to verify the signature on incoming events. Fails with 422 if the URL is not acceptable
+    and 409 when the account has reached its webhook limit.
+    """
+    return call("POST", "/webhooks", json={"url": url})
+
+
+@mcp.tool(annotations=DESTROY)
+def delete_webhook(hook_id: Annotated[int, Field(description="Webhook id from list_webhooks.")]) -> dict:
+    """Remove a webhook so it stops receiving events. Events already sent are not recalled, and the webhook's secret is discarded; create_webhook issues a new one."""
+    return call("DELETE", f"/webhooks/{hook_id}")
 
 
 if __name__ == "__main__":
