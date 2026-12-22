@@ -4,7 +4,7 @@
   "title": "Prograker VPS",
   "description": "Order and manage South African VPSs, run commands, take snapshots. Payment stays with a human.",
   "websiteUrl": "https://prograker.tech/ai-agents.html",
-  "version": "1.0.0",
+  "version": "1.0.1",
   "remotes": [
     {
       "type": "streamable-http",

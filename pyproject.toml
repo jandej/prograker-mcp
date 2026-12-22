@@ -1,6 +1,6 @@
 [project]
 name = "prograker-mcp"
-version = "1.0.0"
+version = "1.0.1"
 description = "MCP server for managing Prograker VPSs from AI assistants"
 requires-python = ">=3.10"
 license = "MIT"
