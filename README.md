@@ -42,6 +42,54 @@ VS Code (`.vscode/mcp.json`):
 }
 ```
 
+Gemini CLI:
+
+```bash
+gemini mcp add --transport http -H "Authorization: Bearer <your token>" \
+  prograker https://mcp.prograker.tech/mcp
+```
+
+Or in `~/.gemini/settings.json`:
+
+```json
+{
+  "mcpServers": {
+    "prograker": {
+      "httpUrl": "https://mcp.prograker.tech/mcp",
+      "headers": { "Authorization": "Bearer <your token>" }
+    }
+  }
+}
+```
+
+Antigravity (Agent panel, MCP Servers, Manage, View raw config):
+
+```json
+{
+  "mcpServers": {
+    "prograker": {
+      "serverUrl": "https://mcp.prograker.tech/mcp",
+      "headers": { "Authorization": "Bearer <your token>" }
+    }
+  }
+}
+```
+
+Cursor (`~/.cursor/mcp.json`):
+
+```json
+{
+  "mcpServers": {
+    "prograker": {
+      "url": "https://mcp.prograker.tech/mcp",
+      "headers": { "Authorization": "Bearer <your token>" }
+    }
+  }
+}
+```
+
+Claude Desktop's Connectors screen only supports OAuth, so use the local (stdio) setup below.
+
 ### Local (stdio)
 
 Python 3.10 or newer.
