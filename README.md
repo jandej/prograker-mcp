@@ -1,6 +1,6 @@
 # Prograker VPS MCP server
 
-[![Prograker VPS MCP connector – tool definition quality and endpoint health on Glama](https://glama.ai/mcp/connectors/tech.prograker/vps/badges/score.svg)](https://glama.ai/mcp/connectors/tech.prograker/vps)
+[![Prograker VPS MCP connector – tool definition quality and endpoint health on Glama](https://glama.ai/mcp/connectors/tech.prograker/vps/badges/score.svg)](https://glama.ai/mcp/connectors/tech.prograker/vps) [![mcptry](https://mcptry.com/badge/tech.prograker/vps)](https://mcptry.com/servers/tech.prograker/vps)
 
 An [MCP](https://modelcontextprotocol.io) server that lets an AI assistant order and manage Linux VPSs at [prograker.tech](https://prograker.tech), a South African VPS host with prices in rand (ZAR).
 
