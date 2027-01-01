@@ -33,7 +33,8 @@ mcp = FastMCP(
     instructions=(
         "Manage Linux VPSs at prograker.tech. Prices are in ZAR. Ordering returns a payment link: tell the user to open it, "
         "you cannot pay for them. After payment, poll get_order until status is 'active', then list_vps for the SSH command. "
-        "Destructive tools (delete_vps, restore_snapshot) need explicit user approval."
+        "For cheaper hosting of Python/Node programs, cron jobs or static sites use the app tools (list_app_plans, create_app, deploy_app). "
+        "Destructive tools (delete_vps, delete_app, restore_snapshot) need explicit user approval."
     ),
 )
 
@@ -368,6 +369,111 @@ def create_webhook(url: Annotated[str, Field(description="Public https:// URL th
 def delete_webhook(hook_id: Annotated[int, Field(description="Webhook id from list_webhooks.")]) -> dict:
     """Remove a webhook so it stops receiving events. Events already sent are not recalled, and the webhook's secret is discarded; create_webhook issues a new one."""
     return call("DELETE", f"/webhooks/{hook_id}")
+
+
+# ---------- app hosting (containers, cheaper than a VPS) ----------
+
+AppId = Annotated[int, Field(description="Numeric app id, as returned by list_apps or create_app.")]
+
+
+@mcp.tool(annotations=PUBLIC_READ)
+def list_app_plans() -> dict:
+    """List app hosting plans: RAM, CPU, storage, which kinds each plan supports (web, worker, cron, static), monthly price in ZAR and stock.
+
+    App hosting runs a Python or Node.js program, a scheduled job or a static site in an isolated container, far cheaper than a full VPS.
+    Use the plan id in create_app. Needs no token and changes nothing.
+    """
+    return httpx.get(BASE + "/app-plans", timeout=30).json()
+
+
+@mcp.tool(annotations=WRITE)
+def create_app(
+    plan: Annotated[str, Field(description="Plan id from list_app_plans, for example 'static', 'nano', 'micro' or 'small'.")],
+    kind: Annotated[str, Field(description="'web' (HTTP server listening on $PORT, gets its own https address), 'worker' (always-on process), 'cron' (scheduled job) or 'static' (HTML files).")],
+    accept_terms: Annotated[bool, Field(description="Must be true. Set it only after the user has agreed to https://prograker.tech/terms.html; never assume it.")],
+    runtime: Annotated[str, Field(description="'python' (3.12) or 'node' (22). Ignored for static sites.")] = "python",
+    label: Annotated[str, Field(description="Human-friendly name shown in the client zone.")] = "My app",
+    command: Annotated[str, Field(description="Start command such as 'python app.py' or 'node server.js'. Required for cron; web apps must listen on $PORT.")] = "",
+    schedule: Annotated[str, Field(description="Cron only: 5-field cron expression such as '*/15 * * * *'. Minimum interval 5 minutes.")] = "",
+) -> dict:
+    """Order an app. Creates an unpaid invoice; this tool cannot pay: the result contains a payment_url that the user must open themselves.
+
+    After payment poll get_app until status is 'active', then call deploy_app. Needs a verified account email and a 'full' or 'exec' token.
+    Common failures: 409 (app limit reached, too many unpaid orders), 503 (plan sold out or ordering closed), 403 (token spend cap exceeded), 422 (invalid plan, kind or schedule).
+    """
+    return call("POST", "/apps", json={"plan": plan, "kind": kind, "runtime": runtime, "label": label, "command": command, "schedule": schedule, "accept_terms": accept_terms})
+
+
+@mcp.tool(annotations=READ)
+def list_apps() -> list:
+    """List your apps with plan, kind, status, command and public https url. Use get_app for live state of one app."""
+    return call("GET", "/apps")
+
+
+@mcp.tool(annotations=READ)
+def get_app(app_id: AppId) -> dict:
+    """Get one app: status (pending until paid, then active or suspended), public url, and live state (running, failed, memory use, environment variable names).
+
+    While unpaid the result includes the invoice and a payment link to give the user.
+    """
+    return call("GET", f"/apps/{app_id}")
+
+
+@mcp.tool(annotations=WRITE_IDEMPOTENT)
+def deploy_app(
+    app_id: AppId,
+    files: Annotated[dict[str, str] | None, Field(description="Text files to deploy as {relative path: content}, e.g. {'app.py': '...', 'requirements.txt': 'flask'}. Replaces the previous code; /data is kept.")] = None,
+    git_url: Annotated[str | None, Field(description="Public https git URL to clone instead of sending files.")] = None,
+    git_ref: Annotated[str | None, Field(description="Branch or tag for git_url.")] = None,
+) -> dict:
+    """Deploy or redeploy code to an active app. Send exactly one of files or git_url.
+
+    Python dependencies come from requirements.txt and Node from package.json; they are installed during the deploy. The build runs in the
+    background: poll get_app until live.state is 'running', and read app_logs with kind 'build' if it fails. Limited to 20 deploys per hour.
+    """
+    body = {"files": files, "git_url": git_url, "git_ref": git_ref}
+    return call("POST", f"/apps/{app_id}/deploy", json={k: v for k, v in body.items() if v})
+
+
+@mcp.tool(annotations=WRITE_IDEMPOTENT)
+def set_app_env(
+    app_id: AppId,
+    set: Annotated[dict[str, str] | None, Field(description="Variables to set, {NAME: value}. Values are write-only and never shown again.")] = None,
+    unset: Annotated[list[str] | None, Field(description="Names of variables to remove.")] = None,
+) -> dict:
+    """Set or remove environment variables (secrets, API keys) for an app. The app restarts to apply them. Returns the variable names now set, never the values."""
+    return call("PUT", f"/apps/{app_id}/env", json={"set": set or {}, "unset": unset or []})
+
+
+@mcp.tool(annotations=READ)
+def app_logs(
+    app_id: AppId,
+    kind: Annotated[str, Field(description="'run' (program output), 'build' (deploy and dependency install) or 'cron' (scheduled runs).")] = "run",
+    tail: Annotated[int, Field(description="Number of most recent lines, 1 to 2000.", ge=1, le=2000)] = 200,
+) -> dict:
+    """Read the latest log lines of an app. Use kind='build' when a deploy fails and 'run' when the app misbehaves."""
+    return call("GET", f"/apps/{app_id}/logs", params={"kind": kind, "tail": tail})
+
+
+@mcp.tool(annotations=WRITE)
+def app_power(
+    app_id: AppId,
+    action: Annotated[str, Field(description="'start', 'stop', 'restart', or 'run' to trigger a cron job now.")],
+) -> dict:
+    """Start, stop or restart a web or worker app, or run a cron job immediately. Stopping does not pause billing."""
+    return call("POST", f"/apps/{app_id}/power", json={"action": action})
+
+
+@mcp.tool(annotations=DESTROY)
+def delete_app(
+    app_id: AppId,
+    confirm_name: Annotated[str, Field(description="The exact app name (the 'name' field from list_apps, like 'jolly-lemur-149'). The call is rejected if it differs.")],
+) -> dict:
+    """PERMANENTLY delete an app, its code and its /data storage. There is no undo and no refund.
+
+    Only call this after the user has explicitly asked to delete this specific app; use app_power with 'stop' instead if unsure.
+    """
+    return call("DELETE", f"/apps/{app_id}", params={"confirm": confirm_name})
 
 
 if __name__ == "__main__":

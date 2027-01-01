@@ -4,7 +4,7 @@
 
 An [MCP](https://modelcontextprotocol.io) server that lets an AI assistant order and manage Linux VPSs at [prograker.tech](https://prograker.tech), a South African VPS host with prices in rand (ZAR).
 
-Your assistant can create servers, start and stop them, run commands, take snapshots and check invoices. **A human stays in control:** you create the access token, you accept the terms, and you pay the invoice. The assistant cannot pay for you.
+Your assistant can create servers, start and stop them, run commands, take snapshots and check invoices. It can also host Python or Node.js apps, cron jobs and static sites in containers from R15/month (`create_app`, `deploy_app`, `app_logs` and more; see https://prograker.tech/app-hosting.html). **A human stays in control:** you create the access token, you accept the terms, and you pay the invoice. The assistant cannot pay for you.
 
 Registry name: `tech.prograker/vps`
 
